@@ -16,6 +16,9 @@ RUN build-daemon
 
 # ---- the container
 FROM debian:trixie-slim
+LABEL org.opencontainers.image.source="https://github.com/meshfu-hq/meshfu-escrima" \
+      org.opencontainers.image.description="MeshFu Escrima: USB LoRa sticks as Meshtastic, MeshCore or Reticulum radios for MeshFu" \
+      org.opencontainers.image.licenses="GPL-3.0-only"
 ARG TARGETARCH
 # meshtasticd 2.7.26.61 from the Meshtastic project's package repository, checked against these hashes
 ARG MESHTASTICD_VERSION=2.7.26.61~obs54e0d8d~beta
