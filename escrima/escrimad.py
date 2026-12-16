@@ -16,8 +16,9 @@ API (HTTP on ESCRIMA_PORT, default 8790; with ESCRIMA_TOKEN set every call but /
 "Authorization: Bearer <token>"):
   GET  /api/health                      {"ok": true, "version": ...}
   GET  /api/sticks                      {"sticks": [...], "dark": bool, "roles": [...]}
-  PUT  /api/sticks/<serial>             {"role": "meshtastic|meshcore|reticulum|none", "name": "..."}
+  PUT  /api/sticks/<serial>             {"role": "meshtastic|meshcore|reticulum|none", "name": "...", "region": "<id>"}
   GET  /api/sticks/<serial>/log         the last lines its program(s) wrote
+  GET  /api/regions                     the regions for MeshCore and Reticulum sticks (regions.py)
   POST /api/dark                        {"on": true|false}
 """
 import hmac, json, os, re, secrets, shutil, signal, subprocess, sys, threading, time
