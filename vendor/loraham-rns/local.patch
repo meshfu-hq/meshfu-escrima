@@ -1,0 +1,74 @@
+diff -ru upstream/loraham_rns/interface.py py/loraham_rns/interface.py
+--- upstream/loraham_rns/interface.py	2026-11-30 17:08:03.056394285 -0500
++++ py/loraham_rns/interface.py	2026-11-30 17:45:39.223609447 -0500
+@@ -27,6 +27,10 @@
+ BAND_POLICY = {
+     "433": (433_050_000, 434_790_000, 10),
+     "868": (863_000_000, 870_000_000, 14),
++    # RadioHead 2026-11-30 (local change, not upstream): the US 902-928 MHz band, for a
++    # MeshStick on the LoRaHAM daemon's --radio 915. Power ceiling kept at the 14 dBm of
++    # the house profile (SolarOS reticulum-us915).
++    "915": (902_000_000, 928_000_000, 14),
+ }
+ 
+ # PERMITTED segments for GENERIC (non-specific) SRD use, as (lo Hz, hi Hz, max %).
+@@ -44,6 +48,9 @@
+             ((869_400_000, 869_650_000), 10.0),
+             # 869.65-869.7 alarm only
+             ((869_700_000, 870_000_000), 1.0)),
++    # RadioHead 2026-11-30 (local change): one segment, no regulatory hourly duty figure in
++    # the US band; the airtime limits of the section still apply.
++    "915": (((902_000_000, 928_000_000), 100.0),),
+ }
+ 
+ 
+diff -ru upstream/loraham_rns/node.py py/loraham_rns/node.py
+--- upstream/loraham_rns/node.py	2026-11-30 17:08:03.056394285 -0500
++++ py/loraham_rns/node.py	2026-11-30 19:33:01.662287716 -0500
+@@ -117,10 +117,24 @@
+     try:
+         with open(os.path.join(configdir, "config")) as fh:
+             listen = ""
++            # RadioHead 2026-11-30 (local change, not upstream): EVERY listen_ip is checked, not
++            # only the last, and an address named in RADIOHEAD_RNS_BIND_OK (comma list, set in the
++            # service file) is accepted beside loopback: the Docker bridge address that only
++            # containers on this box can reach (Sideband).
++            allowed = {a.strip() for a in os.environ.get("RADIOHEAD_RNS_BIND_OK", "").split(",") if a.strip()}
+             for line in fh:
+                 key, _, val = line.partition("=")
+                 if key.strip() == "listen_ip":
+-                    listen = val.strip().strip('"')
++                    value = val.strip().strip('"')
++                    if value in allowed:
++                        continue
++                    listen = value
++                    try:
++                        if not ipaddress.ip_address(value).is_loopback:
++                            break
++                    except ValueError:
++                        if value != "localhost":
++                            break
+     except OSError:
+         return ""
+     if not listen:
+diff -ru upstream/loraham_rns/section.py py/loraham_rns/section.py
+--- upstream/loraham_rns/section.py	2026-11-30 17:08:03.056394285 -0500
++++ py/loraham_rns/section.py	2026-11-30 17:45:39.223609447 -0500
+@@ -17,7 +17,7 @@
+ BANDWIDTHS = {7800: "7.8", 10400: "10.4", 15600: "15.6", 20800: "20.8", 31250: "31.25",
+               41700: "41.7", 62500: "62.5", 125000: "125", 250000: "250", 500000: "500"}
+ # The controller's own defaults for the hourly limit; never above the channel's ceiling.
+-LONG_LIMIT_DEFAULT = {"433": 10.0, "868": 1.0}
++LONG_LIMIT_DEFAULT = {"433": 10.0, "868": 1.0, "915": 10.0}  # 915: RadioHead local change
+ MIN_TXPOWER = 2                    # the lowest POWER both chip families accept
+ 
+ 
+@@ -110,7 +110,7 @@
+     """The Settings of section `c` (a mapping of key -> value), or SectionError naming the key."""
+     band = _text(c, "band")
+     if band not in BAND_POLICY:
+-        raise SectionError("band", f"{band!r} is not 433 or 868")
++        raise SectionError("band", f"{band!r} is not 433, 868 or 915")
+     if not _text(c, "frequency"):
+         raise SectionError("frequency", "is required")
+     frequency = _int(c, "frequency", None, 1, 10**10)
