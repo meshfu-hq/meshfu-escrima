@@ -41,6 +41,8 @@ OPENHOP_PY = "/opt/escrima/openhop/bin/python"
 RNSD = "/opt/escrima/rns/bin/rnsd"
 LORAHAM = "/opt/escrima/loraham"
 LOCK = threading.RLock()
+sys.path.insert(0, HERE)
+import regions as R                                   # noqa: E402
 
 MT_CONFIG = """# Written by escrimad; changes here are overwritten.
 # MeshStick 1262: SX1262 behind a CH341 USB bridge. Pin map as shipped by Meshtastic
@@ -76,19 +78,19 @@ RT_CONFIG = """# Written by escrimad; changes here are overwritten.
   loglevel = 4
 
 [interfaces]
-  # The stick, through the LoRaHAM daemon. US 915 MHz numbers (the SolarOS profile reticulum-us915):
-  # 915 MHz, 125 kHz, SF8, 4/5, 14 dBm, RNode on-air format, so RNodes on the same numbers hear it.
+  # The stick, through the LoRaHAM daemon, with the region's settings (RNode community settings), RNode on-air
+  # format, so RNodes on the same numbers hear it.
   [[LoRa stick]]
     type = LoRaDaemonInterface
     enabled = Yes
-    band = 915
+    band = {band}
     conf_socket = {sockets}/loraconf-rns.sock
     data_socket = {sockets}/loraf-rns.sock
-    frequency = 915000000
-    bandwidth = 125000
-    spreadingfactor = 8
-    codingrate = 5
-    txpower = 14
+    frequency = {frequency}
+    bandwidth = {bandwidth}
+    spreadingfactor = {spreadingfactor}
+    codingrate = {codingrate}
+    txpower = {txpower}
     syncword = 0x12
     crc = yes
     rnode_framing = yes
@@ -228,8 +230,9 @@ class Proc:
 class Stick:
     """what runs for one stick in one role"""
 
-    def __init__(self, serial, role, port):
+    def __init__(self, serial, role, port, region=""):
         self.serial, self.role, self.port, self.procs, self.note = serial, role, port, [], ""
+        self.region = R.find(role, region)
 
     def start(self):
         d = os.path.join(DATA, self.role, self.serial)
@@ -241,6 +244,13 @@ class Stick:
                                                "-p", str(self.port)], cwd=d).start()]
         elif self.role == "meshcore":
             http_port = 8120 + self.port - BASES["meshcore"]
+            if self.region:                                  # the region's radio settings, kept beside the names
+                sp = os.path.join(d, "settings.json")
+                try:
+                    cur = json.load(open(sp))
+                except (OSError, ValueError):
+                    cur = {}
+                write_if(sp, json.dumps(dict(cur if isinstance(cur, dict) else {}, **self.region["settings"]), indent=1, sort_keys=True))
             p = subprocess.run([OPENHOP_PY, os.path.join(HERE, "meshcore_config.py"), d, self.serial, str(self.port), str(http_port)],
                                capture_output=True, text=True)
             if p.returncode != 0:
@@ -255,11 +265,12 @@ class Stick:
             os.makedirs(sockets, exist_ok=True)
             for sub in ("rns", "rns/interfaces", "state"):
                 os.makedirs(os.path.join(d, sub), mode=0o700, exist_ok=True)
-            write_if(os.path.join(d, "rns", "config"), RT_CONFIG.format(sockets=sockets, state=os.path.join(d, "state"), port=self.port))
+            rt = (self.region or R.RETICULUM[0])["settings"]
+            write_if(os.path.join(d, "rns", "config"), RT_CONFIG.format(sockets=sockets, state=os.path.join(d, "state"), port=self.port, **rt))
             write_if(os.path.join(d, "rns", "interfaces", "LoRaDaemonInterface.py"), open(os.path.join(LORAHAM, "LoRaDaemonInterface.py")).read())
             ready = os.path.join(sockets, "loraconf-rns.sock")
             self.procs = [
-                Proc("LoRaHAM daemon", [os.path.join(LORAHAM, "bin", "loraham_daemon"), "--radio", "915", "--hw", "meshstick-1262", "--id", "rns",
+                Proc("LoRaHAM daemon", [os.path.join(LORAHAM, "bin", "loraham_daemon"), "--radio", rt["band"], "--hw", "meshstick-1262", "--id", "rns",
                                         "--tx-mode", "managed", "--usb-serial", self.serial],
                      env={"LORAHAM_SOCKET_DIR": sockets, "LORAHAM_RUNTIME_DIR": sockets}, cwd=sockets).start(),
                 Proc("rnsd", [RNSD, "--config", os.path.join(d, "rns")], env={"PYTHONPATH": os.path.join(LORAHAM, "py")}, cwd=d,
@@ -301,12 +312,18 @@ class Escrima:
             p += 1
         return p
 
-    def assign(self, serial, role, name=None):
+    def assign(self, serial, role, name=None, region=None):
         with LOCK:
             st = self.state["sticks"].setdefault(serial, {})
             if role is not None:
+                if role != st.get("role"):
+                    st.pop("region", None)               # a region belongs to a role's list
                 st["role"] = role
                 st["port"] = self.port_for(serial, role) if role in BASES else None
+            if region is not None:
+                if region and not R.find(st.get("role"), region):
+                    raise ValueError("No such region for this stick's role.")
+                st["region"] = region
             if name is not None:
                 st["name"] = str(name)[:40]
             save_state(self.state)
@@ -326,15 +343,15 @@ class Escrima:
             if not self.state.get("dark"):
                 for serial, st in self.state["sticks"].items():
                     if serial in self.present and st.get("role") in BASES:
-                        want[serial] = (st["role"], st["port"])
+                        want[serial] = (st["role"], st["port"], st.get("region") or "")
             for serial in list(self.running):
                 r = self.running[serial]
-                if want.get(serial) != (r.role, r.port):
+                if want.get(serial) != (r.role, r.port, (r.region or {}).get("id", "")):
                     r.stop()                       # first stop, so two programs never hold one stick
                     del self.running[serial]
-            for serial, (role, port) in want.items():
+            for serial, (role, port, region) in want.items():
                 if serial not in self.running:
-                    s = Stick(serial, role, port)
+                    s = Stick(serial, role, port, region)
                     self.running[serial] = s
                     s.start()
 
@@ -346,6 +363,7 @@ class Escrima:
                 role = st.get("role") or "none"
                 out.append({"serial": serial, "plugged_in": serial in self.present, "product": (self.present.get(serial) or {}).get("product", ""),
                             "name": st.get("name", ""), "role": role, "port": st.get("port") if role in BASES else None,
+                            "region": st.get("region", ""),
                             "state": r.state() if r else ("dark" if self.state.get("dark") and role in BASES else "stopped"),
                             "restarts": sum(p.restarts for p in r.procs) if r else 0, "note": r.note if r else ""})
             return {"sticks": out, "dark": bool(self.state.get("dark")), "roles": list(ROLES), "version": VERSION}
@@ -405,6 +423,10 @@ class Api(BaseHTTPRequestHandler):
             return self._send(401, {"detail": "A token is needed."})
         if self.path == "/api/sticks":
             return self._send(200, ESC.listing())
+        if self.path == "/api/regions":
+            return self._send(200, {"meshcore": [{k: r[k] for k in ("id", "name", "note")} for r in R.meshcore()], "meshcore_source": R.meshcore()[0]["source"],
+                                    "reticulum": [{k: r[k] for k in ("id", "name", "note")} for r in R.RETICULUM], "reticulum_source": R.RETICULUM_SOURCE,
+                                    "meshtastic": "Set a Meshtastic stick's region in MeshFu: the radio's settings, Region."})
         m = re.match(r"^/api/sticks/([A-Za-z0-9._-]{1,40})/log$", self.path)
         if m:
             r = ESC.running.get(m.group(1))
@@ -427,7 +449,10 @@ class Api(BaseHTTPRequestHandler):
         serial = m.group(1)
         if serial not in ESC.present and serial not in ESC.state["sticks"]:
             return self._send(404, {"detail": "No stick with that serial number is plugged in."})
-        ESC.assign(serial, role, b.get("name"))
+        try:
+            ESC.assign(serial, role, b.get("name"), b.get("region"))
+        except ValueError as e:
+            return self._send(400, {"detail": str(e)})
         self._send(200, ESC.listing())
 
     def do_POST(self):

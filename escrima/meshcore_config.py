@@ -32,7 +32,6 @@ DEFAULTS = {
     "repeat": False,           # True = forward other people's traffic (a full repeater)
     "advert_every_hours": 1,   # 0 = never advertise by itself
 }
-US_BAND = (902000000, 928000000)
 
 
 def load_json(path, default):
@@ -68,8 +67,10 @@ def main():
         os.makedirs(d, exist_ok=True)
     s = dict(DEFAULTS)
     s.update({k: v for k, v in load_json(os.path.join(folder, "settings.json"), {}).items() if k in DEFAULTS})
-    if not US_BAND[0] <= int(s["frequency_hz"]) <= US_BAND[1]:
-        raise SystemExit("frequency %s Hz is outside the US 902-928 MHz band; nothing written" % s["frequency_hz"])
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from regions import in_band
+    if not in_band(s["frequency_hz"]):
+        raise SystemExit("frequency %s Hz is outside the 433, 868 and 902-928 MHz LoRa bands; nothing written" % s["frequency_hz"])
     if not 0 <= int(s["tx_power_dbm"]) <= 22:
         raise SystemExit("transmit power must be 0 to 22 dBm; nothing written")
 
